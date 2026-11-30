@@ -1,53 +1,43 @@
 // Entry point: one program that answers every instance of a set.
 //
 // Each instance is a scrambled cube in /input/<id>/cube.txt; the answer is a move string that solves it, written to
-// /output/<id>/solution.txt. The search spends a fixed node budget and never reads the clock, so two runs of the
-// same set write the same bytes.
-//
-// The budget is spent in two rounds: a first look at every cube, then a deeper look at the cubes whose answers are
-// longest, where a saved move is worth most.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+// /output/<id>/solution.txt. The same cube is asked of a few whole-cube views and the shortest answer wins.
+import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Solver, NAMES } from './solver.mjs';
+import { VIEWS, seeAs, unmapMoves } from './views.mjs';
 
 const INPUT = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-/** Nodes the whole set may spend, and the share of them the first round takes. Deterministic, never the clock. */
-const NODES_TOTAL = Number(process.env.SOLVER_NODES ?? 420000000);
-const FIRST_ROUND_SHARE = 0.4;
+const VIEWS_PER_CUBE = 8;
+const NODES_PER_VIEW = Number(process.env.SOLVER_NODES ?? 3000000);
 
 const solver = new Solver().build();
-const ids = readdirSync(INPUT).sort();
-const cubes = ids.map((id) => ({ id, facelets: readFileSync(join(INPUT, id, 'cube.txt'), 'utf8').trim() }));
+const views = VIEWS.slice(0, VIEWS_PER_CUBE);
 
-const perCubeFirst = Math.floor((NODES_TOTAL * FIRST_ROUND_SHARE) / cubes.length);
-const answers = new Map();
-let spent = 0;
-for (const cube of cubes) {
-  const r = solver.solve(cube.facelets, perCubeFirst);
-  spent += r.nodes;
-  answers.set(cube.id, r.moves);
+/** True when all nine facelets of every face agree. */
+function isSolved(facelets) {
+  for (let f = 0; f < 6; f++) {
+    for (let k = 0; k < 9; k++) if (facelets[f * 9 + k] !== facelets[f * 9 + 4]) return false;
+  }
+  return true;
 }
 
-// Second round: the longest answers first, each with the same deeper budget until the set's nodes run out.
-const ranked = [...cubes].sort((a, b) => {
-  const la = answers.get(a.id)?.length ?? 99;
-  const lb = answers.get(b.id)?.length ?? 99;
-  return lb - la || (a.id < b.id ? -1 : 1);
-});
-let deeper = Math.floor((NODES_TOTAL - spent) / Math.max(1, Math.ceil(ranked.length / 2)));
-for (const cube of ranked) {
-  if (spent + deeper > NODES_TOTAL) break;
-  const r = solver.solve(cube.facelets, deeper);
-  spent += r.nodes;
-  const had = answers.get(cube.id);
-  if (r.moves && (had === null || r.moves.length < had.length)) answers.set(cube.id, r.moves);
-}
+for (const id of readdirSync(INPUT).sort()) {
+  const facelets = readFileSync(join(INPUT, id, 'cube.txt'), 'utf8').trim();
 
-for (const cube of cubes) {
-  const moves = answers.get(cube.id);
-  const answer = moves ? Array.from(moves, (m) => NAMES[m]).join(' ') : '';
-  mkdirSync(join(OUTPUT, cube.id), { recursive: true });
-  writeFileSync(join(OUTPUT, cube.id, 'solution.txt'), answer + '\n');
+  let best = null;
+  for (const view of views) {
+    const found = solver.solve(seeAs(facelets, view), NODES_PER_VIEW);
+    if (!found.moves || found.moves.length === 0) continue;
+    const moves = Array.from(unmapMoves(found.moves, view));
+    // Never ship an answer this program has not replayed on the cube it was asked about.
+    if (!isSolved(solver.applyFaceletsToString(facelets, moves.map((m) => NAMES[m])))) continue;
+    if (best === null || moves.length < best.length) best = moves;
+  }
+
+  const dir = join(OUTPUT, id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'solution.txt'), best ? `${best.map((m) => NAMES[m]).join(' ')}\n` : '\n');
 }
